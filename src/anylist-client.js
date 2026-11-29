@@ -161,6 +161,33 @@ class AnyListClient {
     return this.client.lookupProduct(upc);
   }
 
+  // The Recent Items entry for a name the list lacks: the exact name, else one
+  // differing only in case — unless two spellings are there, which is a
+  // question for the person, so none is guessed. Never throws: no entry is just
+  // a new item.
+  _recentEntry(name) {
+    const all = this.client?.getRecentItemsByListId?.(this.targetList.identifier) || [];
+    const exact = all.find(i => i.name === name);
+    if (exact) return exact;
+    const loose = all.filter(i => i.name.toLowerCase() === String(name).toLowerCase());
+    return new Set(loose.map(i => i.name)).size === 1 ? loose[0] : null;
+  }
+
+  // What the entry holds, under the entry's own name. The identifier, list and
+  // checked state are the new item's own, so none is copied.
+  _optionsFromRecent(entry) {
+    return {
+      name: entry.name,
+      categoryMatchId: entry.categoryMatchId,
+      // The library has no getter for the system category; the constructor takes it as `category`.
+      category: entry._category,
+      categoryAssignments: entry.categoryAssignments,
+      storeIds: entry.storeIds,
+      productUpc: entry.productUpc,
+      photoIds: entry.photoIds,
+    };
+  }
+
   /** The item on the target list already carrying this barcode, if any. */
   findItemByUpc(upc) {
     return (this.targetList?.items || []).find(i => i.productUpc === upc) || null;
@@ -205,8 +232,9 @@ class AnyListClient {
   // do not render. A category applies to a new item only — re-adding one is
   // not a request to move it; set_item_category is.
   //
-  // Returns what happened — "added", "rechecked" (it was checked off) or
-  // "already" (it was on the list) — so the tool can say which.
+  // Returns what happened — "added", "restored" (it came back from Recent
+  // Items), "rechecked" (it was checked off) or "already" (it was on the list)
+  // — so the tool can say which.
   //
   // A store given here is added to the item's stores, never put in place of
   // them: a saved item is often bought at two or three, and re-adding it "from
@@ -254,8 +282,12 @@ class AnyListClient {
           await existingItem.setQuantity(newQuantity);
         }
       } else {
-        // Item doesn't exist, create new one
-        const itemOptions = { name: itemName };
+        // Not on the list: a name AnyList remembers in Recent Items comes back
+        // as it was saved (category, barcode, photo, stores), as tapping it in
+        // the app does. Without this it is a bare name, filed under Other.
+        const recent = this._recentEntry(itemName);
+        const itemOptions = recent ? this._optionsFromRecent(recent) : { name: itemName };
+        if (recent) outcome = "restored";
         if (notes !== null) {
           itemOptions.details = notes;
         }

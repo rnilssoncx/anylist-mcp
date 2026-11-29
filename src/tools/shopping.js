@@ -22,7 +22,7 @@ function buildDescription(stores) {
 - list_lists: Show all lists with item counts
 - list_items: Show items on a list (grouped by category)
 - list_items_as_of: Show a list as a nightly saved copy had it (date, YYYY-MM-DD; without a date, says which copies there are). Read only — put items back with add_items; they come back without their barcodes and stores
-- add_item: Add an item to a list. A name is matched against items already saved on the list (specific products, often scanned): one match is re-added, several are listed back without adding anything — ask which one, or resend with exact: true
+- add_item: Add an item to a list. A name is matched against items already saved on the list (specific products, often scanned): one match is re-added, several are listed back without adding anything — ask which one, or resend with exact: true. A name no longer on the list is matched against Recent Items the same way, and comes back with the category, barcode, photo and stores it was saved with
 - add_items: Add several items to a list in one call (use this instead of repeating add_item); entries are matched the same way
 - update_item: Change an item already on the list — its name (new_name), quantity or notes. Its stores, barcode and photo are kept, and a rename carries its Recent Items entry with it
 - set_item_barcode: Make an item already on the list a product, by barcode (upc): it takes AnyList's name for the product (or new_name), the barcode and the photo, and keeps its categories and stores. A barcode can come from the Kroger server's check_stock
@@ -260,12 +260,26 @@ export function register(server, getClient, { exportDir = EXPORT_DIR } = {}) {
   // by its exact name keeps all of that, so a requested name is matched against
   // them first. A trailing plural is dropped so "sausages" finds "sausage".
   function findSavedMatches(client, itemName) {
+    return nameMatches((client.targetList.items || []).map(i => i.name), itemName);
+  }
+
+  function nameMatches(allNames, itemName) {
     const lower = itemName.toLowerCase().trim();
     const stem = lower.length > 3 ? lower.replace(/(es|s)$/, "") : lower;
-    const names = (client.targetList.items || [])
-      .map(i => i.name)
-      .filter(n => n.toLowerCase().includes(lower) || n.toLowerCase().includes(stem));
+    const names = allNames.filter(n => n.toLowerCase().includes(lower) || n.toLowerCase().includes(stem));
     return [...new Set(names)];
+  }
+
+  // Names AnyList remembers in Recent Items. Asked only when nothing on the
+  // list matches: an item on the list is the saved product. An entry named
+  // exactly as asked is the one meant, even where longer entries contain it —
+  // the household's kitchen assistant names a recent exactly.
+  function findRecentMatches(client, itemName) {
+    const recents = client.client?.getRecentItemsByListId?.(client.targetList.identifier) || [];
+    const names = recents.map(i => i.name);
+    const lower = itemName.toLowerCase().trim();
+    const exact = names.filter(n => n.toLowerCase().trim() === lower);
+    return exact.length ? [...new Set(exact)] : nameMatches(names, itemName);
   }
 
   // One match is used; several are a question for the person, so nothing is
@@ -275,9 +289,10 @@ export function register(server, getClient, { exportDir = EXPORT_DIR } = {}) {
   function resolveAddName(client, itemName, exact) {
     if (exact) return { name: itemName };
     const matches = findSavedMatches(client, itemName);
-    if (matches.length === 0) return { name: itemName };
-    if (matches.length === 1) return { name: matches[0] };
-    return { choices: matches };
+    const found = matches.length ? matches : findRecentMatches(client, itemName);
+    if (found.length === 0) return { name: itemName };
+    if (found.length === 1) return { name: found[0] };
+    return { choices: found };
   }
 
   // Barcodes are digits; scanners and people add spaces and dashes.
@@ -296,6 +311,7 @@ export function register(server, getClient, { exportDir = EXPORT_DIR } = {}) {
   // What add_item reports, by what addItem says happened.
   function addedText(name, listName, outcome) {
     if (outcome === "already") return `"${name}" is already on list "${listName}".`;
+    if (outcome === "restored") return `Successfully added "${name}" to list "${listName}" from Recent Items, with the category, barcode, photo and stores it was saved with.`;
     if (outcome === "rechecked") return `Successfully added "${name}" to list "${listName}" (it was checked off; it is back on the list).`;
     return `Successfully added "${name}" to list "${listName}"`;
   }
@@ -437,7 +453,7 @@ export function register(server, getClient, { exportDir = EXPORT_DIR } = {}) {
               }
               const outcome = await client.addItem(resolved.name, item.quantity || 1, item.notes || null, item.category || null, item.store_name || null);
               added.push(resolved.name
-                + (outcome === "already" ? " (already on the list)" : outcome === "rechecked" ? " (was checked off)" : ""));
+                + (outcome === "already" ? " (already on the list)" : outcome === "rechecked" ? " (was checked off)" : outcome === "restored" ? " (from Recent Items)" : ""));
             } catch (error) {
               failed.push(`${item.name}: ${error.message}`);
             }

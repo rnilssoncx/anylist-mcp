@@ -68,7 +68,7 @@ function fixture({ items = [kewpie()], recents = [], fail = () => false, product
   const l = new List({ identifier: 'list-1', listId: 'parent', name: 'Groceries', items }, { ...context, stores: [] });
   l.categoryGroups = [MAIN, KROGER, TARGET];
   any.lists = [l];
-  any.recentItems = { 'list-1': recents.map((name, n) => new Item({ identifier: `r-${n}`, listId: STARTER, name }, context)) };
+  any.recentItems = { 'list-1': recents.map((r, n) => new Item({ identifier: `r-${n}`, listId: STARTER, ...(typeof r === 'string' ? { name: r } : r) }, context)) };
   const c = new AnyListClient({ username: 'u', password: 'p' });
   c.client = any;
   c.targetList = l;
@@ -513,4 +513,106 @@ test('rename_recent and remove_recent refuse a missing name and pass refusals th
   assert.equal(clash.isError, true);
   assert.equal(clash.content[0].text, `Shopping rename_recent failed: ${recentClash('Eggs', 'Chicken eggs')}`);
   assert.equal(posts.length, 0);
+});
+
+
+// ===== Re-adding a name from Recent Items =====
+// The kitchen assistant's add_item "Grapefruit" (2026-11-28) made a bare item
+// filed under Other, though Recent Items held the saved product.
+
+const grapefruit = (extra = {}) => ({
+  name: 'Grapefruit', categoryMatchId: 'dairy', category: 'dairy',
+  categoryAssignments: [{ identifier: 'a-g', categoryGroupId: GROUP, categoryId: 'c-dairy' }],
+  storeIds: ['g-kroger'], productUpc: '0000000004293', photoIds: ['photo-g'], ...extra,
+});
+const added = posts => posts.filter(p => p.url === 'data/shopping-lists/update').flatMap(p => p.ops).filter(o => o.metadata.handlerId === 'add-shopping-list-item');
+
+test('addItem re-creates a name from its Recent Items entry with category, barcode, photo and stores', async () => {
+  const { c, l, posts } = fixture({ recents: [grapefruit()] });
+  assert.equal(await c.addItem('Grapefruit'), 'restored');
+  const sent = added(posts);
+  assert.equal(sent.length, 1);
+  const item = sent[0].listItem;
+  assert.deepEqual([item.name, item.categoryMatchId, item.category, item.productUpc, item.photoIds, item.storeIds],
+    ['Grapefruit', 'dairy', 'dairy', '0000000004293', ['photo-g'], ['g-kroger']]);
+  assert.deepEqual(item.categoryAssignments.map(a => [a.categoryGroupId, a.categoryId]), [[GROUP, 'c-dairy']]);
+  // A new item of its own, on the shopping list — not the entry's id or the starter list's.
+  assert.notEqual(item.identifier, 'r-0');
+  assert.equal(sent[0].listId, 'list-1');
+  assert.ok(!l.getItemByName('Grapefruit').checked);
+  // Killed: an addItem that makes a bare createItem({name}) has no UPC, photo or category.
+});
+
+test('addItem leaves Recent Items itself alone', async () => {
+  const { c, posts, recents } = fixture({ recents: [grapefruit()] });
+  await c.addItem('Grapefruit');
+  assert.equal(starterPosts(posts).length, 0);
+  assert.deepEqual(recents(), ['Grapefruit']);
+});
+
+test('an explicit category beats the entry\'s, and notes and quantity still apply', async () => {
+  const { c, posts } = fixture({ recents: [grapefruit()] });
+  assert.equal(await c.addItem('Grapefruit', '3', 'ruby', 'Condiments & Dressings'), 'restored');
+  const item = added(posts)[0].listItem;
+  assert.equal(item.categoryMatchId, 'condiments-oils-and-salad-dressings');
+  assert.deepEqual(item.categoryAssignments.map(a => a.categoryId), ['c-cond']);
+  assert.equal(item.details, 'ruby');
+  assert.equal(item.quantityPb.rawQuantity, '3');
+  assert.equal(item.productUpc, '0000000004293');
+  // Killed: a fix that always applies the entry's category ignores what was asked.
+});
+
+test('a name differing only in case from one entry uses it; two spellings are not guessed', async () => {
+  const one = fixture({ recents: [grapefruit()] });
+  assert.equal(await one.c.addItem('grapefruit'), 'restored');
+  assert.equal(added(one.posts)[0].listItem.name, 'Grapefruit');
+  const two = fixture({ recents: [grapefruit(), grapefruit({ name: 'GRAPEFRUIT' })] });
+  assert.equal(await two.c.addItem('grapefruit'), 'added');
+  assert.equal(added(two.posts)[0].listItem.productUpc ?? '', '');
+});
+
+test('an item on the list is not replaced by its Recents entry, and a name in neither is bare', async () => {
+  const { c, posts } = fixture({ items: [kewpie()], recents: [{ name: 'Kewpie Mayo', productUpc: '0000000000099' }] });
+  assert.equal(await c.addItem('Kewpie Mayo'), 'rechecked');
+  assert.equal(added(posts).length, 0);
+  const bare = fixture({ recents: [grapefruit()] });
+  assert.equal(await bare.c.addItem('Lemons'), 'added');
+  assert.equal(added(bare.posts)[0].listItem.productUpc ?? '', '');
+});
+
+// ===== The tool =====
+
+// The list's name is the fixture's own; `f.shopping` is the tool handler.
+const call = (f, args) => f.shopping({ list_name: 'Groceries', ...args });
+
+test('add_item names Recent Items in its reply', async () => {
+  const f = tool({ recents: [grapefruit()] });
+  const r = await call(f, { action: 'add_item', name: 'Grapefruit' });
+  assert.equal(r.content[0].text, 'Successfully added "Grapefruit" to list "Groceries" from Recent Items, with the category, barcode, photo and stores it was saved with.');
+});
+
+test('a near name reaches the one entry; an exact entry wins over longer ones; several near ones ask', async () => {
+  const near = tool({ recents: [grapefruit()] });
+  const r1 = await call(near, { action: 'add_item', name: 'grapefruits' });
+  assert.match(r1.content[0].text, /^Successfully added "Grapefruit" /);
+  const exact = tool({ recents: [grapefruit(), grapefruit({ name: 'Pink Grapefruit' })] });
+  const r2 = await call(exact, { action: 'add_item', name: 'Grapefruit' });
+  assert.match(r2.content[0].text, /^Successfully added "Grapefruit" .*from Recent Items/);
+  const several = tool({ recents: [grapefruit({ name: 'Pink Grapefruit' }), grapefruit({ name: 'Ruby Grapefruit' })] });
+  const r3 = await call(several, { action: 'add_item', name: 'Grapefruit' });
+  assert.match(r3.content[0].text, /^Several saved items match "Grapefruit":\n  - Pink Grapefruit\n  - Ruby Grapefruit\nNothing was added/);
+  assert.equal(added(several.posts).length, 0);
+  // Killed: matching only the list leaves 'grapefruits' bare.
+});
+
+test('items on the list still take precedence over Recents in matching', async () => {
+  const f = tool({ items: [kewpie()], recents: [{ name: 'Kewpie Mayo Light' }] });
+  const r = await call(f, { action: 'add_item', name: 'Kewpie' });
+  assert.match(r.content[0].text, /^Successfully added "Kewpie Mayo"/);
+});
+
+test('add_items marks what came from Recent Items', async () => {
+  const f = tool({ recents: [grapefruit()] });
+  const r = await call(f, { action: 'add_items', items: ['Grapefruit', 'Lemons'] });
+  assert.equal(r.content[0].text, 'Added 2 of 2 items to list "Groceries":\n  ✓ Grapefruit (from Recent Items)\n  ✓ Lemons');
 });
