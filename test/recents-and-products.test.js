@@ -580,6 +580,36 @@ test('an item on the list is not replaced by its Recents entry, and a name in ne
   assert.equal(added(bare.posts)[0].listItem.productUpc ?? '', '');
 });
 
+test('the list\'s rules for the name file the item set by set, over what a bare entry held', async () => {
+  const f = fixture({ recents: [{ name: 'Frozen Peas' }] });
+  f.l.categorizationRules = [
+    { itemName: 'frozen peas', categoryGroupId: GROUP, categoryId: 'c-dairy' },
+    { itemName: 'Frozen Peas', categoryGroupId: 'g-kroger', categoryId: 'k-22' },
+    { itemName: 'Other Thing', categoryGroupId: 'g-target', categoryId: 't-other' },
+  ];
+  assert.equal(await f.c.addItem('Frozen Peas'), 'restored');
+  const item = added(f.posts)[0].listItem;
+  assert.deepEqual([item.categoryMatchId, item.category], ['dairy', 'dairy']);
+  assert.deepEqual(item.categoryAssignments.map(a => [a.categoryGroupId, a.categoryId]).sort(), [['b907355ef26d5331849d1d5fe1f23a61', 'c-dairy'], ['g-kroger', 'k-22']].sort());
+  // Killed: ignoring rules leaves a bare entry under Other; applying another name's rule files it wrongly.
+});
+
+test('a store set\'s rule never moves the match id, and replaces that set\'s assignment', async () => {
+  const f = fixture({ recents: [grapefruit({ categoryAssignments: [{ identifier: 'x', categoryGroupId: 'g-kroger', categoryId: 'old' }] })] });
+  f.l.categorizationRules = [{ itemName: 'grapefruit', categoryGroupId: 'g-kroger', categoryId: 'k-22' }];
+  await f.c.addItem('Grapefruit');
+  const item = added(f.posts)[0].listItem;
+  assert.equal(item.categoryMatchId, 'dairy');
+  assert.deepEqual(item.categoryAssignments.map(a => a.categoryId), ['k-22']);
+});
+
+test('of two entries with one name, the one holding the saved product is used', async () => {
+  const f = fixture({ recents: [{ name: 'Grapefruit' }, grapefruit()] });
+  await f.c.addItem('Grapefruit');
+  assert.equal(added(f.posts)[0].listItem.productUpc, '0000000004293');
+  // Killed: taking the first entry takes the bare one.
+});
+
 // ===== The tool =====
 
 // The list's name is the fixture's own; `f.shopping` is the tool handler.

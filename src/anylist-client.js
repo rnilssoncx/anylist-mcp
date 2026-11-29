@@ -164,28 +164,53 @@ class AnyListClient {
   // The Recent Items entry for a name the list lacks: the exact name, else one
   // differing only in case — unless two spellings are there, which is a
   // question for the person, so none is guessed. Never throws: no entry is just
-  // a new item.
+  // a new item. Entries repeat a name (a bare add makes a bare one beside the
+  // saved product's), so the one holding most is the saved product.
   _recentEntry(name) {
     const all = this.client?.getRecentItemsByListId?.(this.targetList.identifier) || [];
-    const exact = all.find(i => i.name === name);
-    if (exact) return exact;
-    const loose = all.filter(i => i.name.toLowerCase() === String(name).toLowerCase());
-    return new Set(loose.map(i => i.name)).size === 1 ? loose[0] : null;
+    let found = all.filter(i => i.name === name);
+    if (!found.length) {
+      found = all.filter(i => i.name.toLowerCase() === String(name).toLowerCase());
+      if (new Set(found.map(i => i.name)).size > 1) return null;
+    }
+    const held = e => (e._category ? 1 : 0) + (e.categoryAssignments || []).length + (e.productUpc ? 1 : 0)
+      + (e.photoIds || []).length + (e.storeIds || []).length;
+    return found.reduce((best, e) => (held(e) > held(best) ? e : best), found[0]) || null;
   }
 
-  // What the entry holds, under the entry's own name. The identifier, list and
-  // checked state are the new item's own, so none is copied.
+  // What the entry holds, under the entry's own name, then the list's
+  // categorisation rules for the name: the app files a re-added item by them,
+  // set by set, and an entry added bare holds none of it. The identifier, list
+  // and checked state are the new item's own, so none is copied.
   _optionsFromRecent(entry) {
-    return {
+    const options = {
       name: entry.name,
       categoryMatchId: entry.categoryMatchId,
       // The library has no getter for the system category; the constructor takes it as `category`.
       category: entry._category,
-      categoryAssignments: entry.categoryAssignments,
+      categoryAssignments: [...(entry.categoryAssignments || [])],
       storeIds: entry.storeIds,
       productUpc: entry.productUpc,
       photoIds: entry.photoIds,
     };
+    const key = entry.name.toLowerCase();
+    let mainId = null;
+    try { mainId = this.mainSet().identifier; } catch { /* no main set: only the assignments are set */ }
+    for (const rule of this.targetList.categorizationRules || []) {
+      if (rule.itemName.toLowerCase() !== key) continue;
+      const group = this.targetList.getCategoryGroupById(rule.categoryGroupId);
+      const category = group && group.categories.find(c => c.identifier === rule.categoryId);
+      if (!category) continue;
+      const filed = Item.categoryFields({ ...category, categoryGroupId: group.identifier });
+      options.categoryAssignments = options.categoryAssignments.filter(a => a.categoryGroupId !== group.identifier)
+        .concat(filed.categoryAssignments);
+      // The match id is the item's own and the main set's alone.
+      if (group.identifier === mainId) {
+        options.categoryMatchId = filed.categoryMatchId;
+        options.category = filed.category;
+      }
+    }
+    return options;
   }
 
   /** The item on the target list already carrying this barcode, if any. */
