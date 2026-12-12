@@ -1,6 +1,6 @@
 **Household fork:** the household rules apply here too, alongside upstream's guidance below.
 
-@~/Projects/personal/moneypenny/household/rules.md
+@~/Projects/personal/household-rules/rules.md
 
 # CLAUDE.md
 
